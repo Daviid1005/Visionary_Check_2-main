@@ -186,11 +186,12 @@ class _CameraScreenState extends State<CameraScreen>
 
       // ── Leer imagen ──────────────────────────────────────────────
       final bytes = await File(imagePath).readAsBytes();
-      final image = img.decodeImage(bytes);
+      var image = img.decodeImage(bytes);
       if (image == null) {
         setState(() => _phase = _ScanPhase.searching);
         return;
       }
+      image = img.bakeOrientation(image);
 
       // ── OCR paralelo ─────────────────────────────────────────────
       final inputImage = InputImage.fromFilePath(imagePath);
@@ -850,6 +851,9 @@ class _CameraScreenState extends State<CameraScreen>
             },
             backgroundColor: Colors.amber,
             textColor: Colors.black,
+            icon: Icons.refresh,
+            height: 50.0,
+            enabled: true,
           ),
         ]),
       ),
@@ -1253,6 +1257,7 @@ class _PermScreen extends StatelessWidget {
               textColor: Colors.black,
               icon: buttonIcon,
               height: 56,
+              enabled: true,
             ),
             if (secondLabel != null && onSecond != null) ...[
               const SizedBox(height: 14),
@@ -1264,6 +1269,7 @@ class _PermScreen extends StatelessWidget {
                 textColor: Colors.white,
                 icon: Icons.refresh,
                 height: 52,
+                enabled: true,
               ),
             ],
           ]),

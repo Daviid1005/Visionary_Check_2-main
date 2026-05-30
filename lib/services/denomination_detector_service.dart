@@ -1,5 +1,7 @@
 import 'package:image/image.dart' as img;
 import 'dart:io';
+import 'tflite_model_service.dart';
+import 'image_enhancer_service.dart';
 
 class DenominationDetectorService {
   static final DenominationDetectorService _instance =
@@ -8,11 +10,25 @@ class DenominationDetectorService {
   factory DenominationDetectorService() => _instance;
   DenominationDetectorService._internal();
 
+  final TFLiteModelService _tfliteService = TFLiteModelService();
+  final ImageEnhancerService _enhancer = ImageEnhancerService();
+
   /// Detectar denominación del billete USD
   Future<Map<String, dynamic>> detectDenomination(File imageFile) async {
     try {
-      final imageBytes = await imageFile.readAsBytes();
-      final image = img.decodeImage(imageBytes);
+      // 0. Mejorar/recortar la imagen (auto-crop, perspective, denoise, brightness/contrast)
+      String pathForAnalysis = imageFile.path;
+      try {
+        final enhancementResult = await _enhancer.enhance(imageFile.path);
+        if (enhancementResult.success) {
+          pathForAnalysis = enhancementResult.enhancedPath;
+        }
+      } catch (e) {
+        print('Error cropping in Simple Scan: $e');
+      }
+
+      final imageBytes = await File(pathForAnalysis).readAsBytes();
+      var image = img.decodeImage(imageBytes);
 
       if (image == null) {
         return {
@@ -22,31 +38,58 @@ class DenominationDetectorService {
           'message': 'No se pudo procesar la imagen',
         };
       }
+      image = img.bakeOrientation(image);
 
-      // Analizar colores dominantes
-      final dominantColors = _extractDominantColors(image);
+      // Correr inferencia TFLite
+      String finalDenomination = 'UNKNOWN';
+      double value = 0.0;
+      double confidence = 0.5;
+      String methodUsed = 'Ninguno (Fallo)';
 
-      // Detectar denominación por color
-      final (denomination, value) =
-      _detectByColor(dominantColors);
+      try {
+        final tfliteResult = await _tfliteService.classifyImage(pathForAnalysis);
+        if (tfliteResult != null) {
+          finalDenomination = '\$${tfliteResult.label}';
+          value = double.tryParse(tfliteResult.label) ?? 0.0;
+          confidence = tfliteResult.confidence;
+          methodUsed = 'TFLite Model';
+        }
+      } catch (e) {
+        print('Error en TFLite Simple Scan: $e');
+      }
 
-      // Analizar otras características
+      // Fallback por color si TFLite no dio resultado
+      if (finalDenomination == 'UNKNOWN') {
+        // Analizar colores dominantes
+        final dominantColors = _extractDominantColors(image);
+
+        // Detectar denominación por color
+        final (colorDenom, colorValue) = _detectByColor(dominantColors);
+        finalDenomination = colorDenom;
+        value = colorValue;
+        methodUsed = 'Color Fallback (Heurística)';
+
+        // Calcular confianza
+        confidence = 0.5;
+        if (dominantColors.isNotEmpty) confidence += 0.2;
+      }
+
+      // Analizar otras características de soporte
       final hasSecurityFeatures = _hasSecurityFeatures(image);
       final printQuality = _analyzePrintQuality(image);
 
-      // Calcular confianza
-      double confidence = 0.5;
-      if (dominantColors.isNotEmpty) confidence += 0.2;
-      if (hasSecurityFeatures) confidence += 0.15;
-      if (printQuality > 0.7) confidence += 0.15;
+      if (hasSecurityFeatures) confidence += 0.10;
+      if (printQuality > 0.7) confidence += 0.10;
+
+      print('🔍 [DETECTOR] Método usado: $methodUsed | Resultado: $finalDenomination | Confianza: ${(confidence * 100).toStringAsFixed(1)}%');
 
       return {
-        'denomination': denomination,
+        'denomination': finalDenomination,
         'value': value,
         'confidence': confidence.clamp(0.0, 1.0),
-        'message': _getMessage(denomination, value, confidence),
+        'message': _getMessage(finalDenomination, value, confidence),
         'currency': 'USD',
-        'authentic': confidence > 0.65,
+        'authentic': confidence > 0.60,
       };
     } catch (e) {
       print('Error detectando denominación: $e');
@@ -204,18 +247,23 @@ class DenominationDetectorService {
 
   /// Generar mensaje
   String _getMessage(String denomination, double value, double confidence) {
+    final tflite = TFLiteModelService();
+    final debugInfo = tflite.isLoaded 
+        ? (tflite.classificationError.isNotEmpty ? ' [TFLite ERR: ${tflite.classificationError}]' : ' [TFLite: OK]') 
+        : ' [TFLite ERR: ${tflite.initializationError}]';
+
     if (denomination == 'UNKNOWN') {
-      return 'No se pudo detectar la denominación. Intenta nuevamente con mejor iluminación.';
+      return 'No se pudo detectar la denominación.$debugInfo';
     }
 
     final percentaje = (confidence * 100).toStringAsFixed(0);
 
     if (confidence > 0.75) {
-      return 'Billete $denomination USD detectado. Confianza: $percentaje%';
+      return 'Billete $denomination USD detectado. Confianza: $percentaje% $debugInfo';
     } else if (confidence > 0.6) {
-      return 'Posible billete $denomination USD. Confianza: $percentaje% (verifica manualmente)';
+      return 'Posible billete $denomination USD. Confianza: $percentaje% (verifica manualmente) $debugInfo';
     } else {
-      return 'Denominación poco clara. Confianza: $percentaje%';
+      return 'Denominación poco clara. Confianza: $percentaje% $debugInfo';
     }
   }
 }

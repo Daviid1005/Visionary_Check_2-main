@@ -5,6 +5,7 @@ import 'image_enhancer_service.dart';
 import 'enhanced_denomination_detector.dart';
 import 'authenticity_detector_v2.dart';
 import 'edge_detection_service.dart';
+import 'tflite_model_service.dart';
 
 // Top-level functions requeridas por compute() — no pueden ser métodos de instancia.
 Future<ImageEnhancementResult> _runImageEnhancement(String imagePath) =>
@@ -81,6 +82,7 @@ class BillDetectionService {
   final EnhancedDenominationDetector _denomDetector =
   EnhancedDenominationDetector();
   final EdgeDetectionService        _edgeService  = EdgeDetectionService();
+  final TFLiteModelService          _tfliteService = TFLiteModelService();
 
   // ══════════════════════════════════════════════════════════════════
   //  MÉTODO PRINCIPAL
@@ -137,12 +139,22 @@ class BillDetectionService {
       final currency = _detectCurrency(image);
       print('💱 Moneda: $currency\n');
 
-      // ── PASO 3: Denominación ──────────────────────────────────
+      // ── PASO 3: Denominación (OCR) ────────────────────────────
       print('🔢 PASO 2/4 — Detectando denominación...');
-      final denomResult = await _denomDetector.detectDenomination(
+      var denomResult = await _denomDetector.detectDenomination(
         analysisPath,
         currency,
       );
+
+      // Inferencia complementaria con TFLite
+      try {
+        final tfliteResult = await _tfliteService.classifyImage(pathAfterEnhancement);
+        if (tfliteResult != null) {
+          denomResult = _combineOcrAndTFLite(denomResult, tfliteResult);
+        }
+      } catch (e) {
+        print('   ⚠️ Error en clasificación TFLite: $e');
+      }
 
       // ── PASO 4: Autenticidad ──────────────────────────────────
       print('🔐 PASO 3/4 — Verificando autenticidad...');
@@ -159,6 +171,59 @@ class BillDetectionService {
       print('❌ Error en analyzeBill: $e');
       return _errorResult('Error al procesar la imagen: $e');
     }
+  }
+
+  /// Combina los resultados del detector basado en OCR y el modelo TFLite
+  DenominationDetectionResult _combineOcrAndTFLite(
+    DenominationDetectionResult ocrResult,
+    TFLiteClassificationResult tfliteResult,
+  ) {
+    String combinedDenom = ocrResult.denomination;
+    double combinedConfidence = ocrResult.confidence;
+    String combinedReasoning = ocrResult.reasoning;
+
+    final ocrDenom = ocrResult.denomination;
+    final ocrConf = ocrResult.confidence;
+    final tfDenom = tfliteResult.label;
+    final tfConf = tfliteResult.confidence;
+
+    print('🔍 [COMBINAR] OCR predice: \$$ocrDenom (${(ocrConf * 100).toStringAsFixed(0)}%) | TFLite predice: \$$tfDenom (${(tfConf * 100).toStringAsFixed(0)}%)');
+
+    if (ocrResult.isUndetected) {
+      // Si el OCR no detectó nada pero TFLite tiene buena confianza, usamos TFLite
+      if (tfConf > 0.60) {
+        combinedDenom = tfDenom;
+        combinedConfidence = tfConf;
+        combinedReasoning = 'TFLite visual (\$${tfDenom} ${(tfConf * 100).toStringAsFixed(0)}%)';
+      }
+    } else if (ocrDenom == tfDenom) {
+      // Coincidencia: aumentamos la confianza
+      combinedConfidence = (ocrConf + 0.15).clamp(0.0, 1.0);
+      combinedReasoning = '${ocrResult.reasoning} + Coincidencia TFLite';
+    } else {
+      // Discrepancia: preferimos el que tenga mayor certeza lógica
+      if (tfConf > 0.85 && ocrConf < 0.50) {
+        combinedDenom = tfDenom;
+        combinedConfidence = tfConf * 0.90;
+        combinedReasoning = 'TFLite visual (\$${tfDenom}) preferido sobre OCR dudoso';
+      } else {
+        // Mantenemos OCR pero castigamos levemente por la discrepancia visual
+        combinedConfidence = (ocrConf - 0.10).clamp(0.0, 1.0);
+        combinedReasoning = '${ocrResult.reasoning} (TFLite visual difiere: \$${tfDenom})';
+      }
+    }
+
+    return DenominationDetectionResult(
+      denomination: combinedDenom,
+      confidence: combinedConfidence,
+      confidenceGap: ocrResult.confidenceGap,
+      method: 'ocr_tflite_fusion',
+      allCandidates: {
+        ...ocrResult.allCandidates,
+        if (!ocrResult.allCandidates.containsKey(tfDenom)) tfDenom: tfConf,
+      },
+      reasoning: combinedReasoning,
+    );
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -253,12 +318,14 @@ class BillDetectionService {
       allCandidates:     denomResult.allCandidates,
       edgeResult:        edgeResult,
       enhancementResult: enhancementResult,
+      reasoning:         denomResult.reasoning,
     );
 
     print('\n════════════════════════════════════════════');
     print('✅ Denominación : \$${denomResult.denomination}');
     print('🔐 Autenticidad : ${isAuthentic ? "AUTÉNTICO ✅" : "SOSPECHOSO ⚠️"}');
     print('📊 Confianza    : ${(finalConfidence * 100).toStringAsFixed(1)}%');
+    print('👁️ Detalle Fusión: ${denomResult.reasoning}');
     print('🖼️  Mejora img  : ${enhancementResult.stepsApplied.join(" → ")}');
     print('🔲 Bordes       : ${edgeResult.imageQuality}');
     print('════════════════════════════════════════════\n');
@@ -285,10 +352,21 @@ class BillDetectionService {
     required Map<String, double>      allCandidates,
     required EdgeDetectionResult      edgeResult,
     required ImageEnhancementResult   enhancementResult,
+    required String                   reasoning,
   }) {
     final buf = StringBuffer();
     buf.writeln('RESULTADO DEL ANÁLISIS');
     buf.writeln('═' * 40);
+    buf.writeln('\n🔍 DETALLES DE DETECCIÓN:');
+    buf.writeln('   $reasoning');
+
+    final tflite = TFLiteModelService();
+    if (!tflite.isLoaded) {
+      buf.writeln('\n⚠️ ERROR TFLITE: No cargado/inicializado.');
+      if (tflite.initializationError.isNotEmpty) {
+        buf.writeln('   Detalle: ${tflite.initializationError}');
+      }
+    }
 
     buf.writeln('\n🖼️  MEJORA DE IMAGEN:');
     if (enhancementResult.success) {

@@ -40,11 +40,11 @@ flutter:
   uses-material-design: true
   assets:
     - assets/models/
-    - assets/datasets/
-    - assets/datasets/billetes/
-    - assets/datasets/billetes/usa_currency/
-    - assets/datasets/billetes/usa_currency/1_dollar/
-    - assets/datasets/billetes/usa_currency/2_dollar/
-    - assets/datasets/billetes/usa_currency/5_dollar/
-    - assets/datasets/billetes/usa_currency/10_dollar/
-    - assets/datasets/billetes/usa_currency/test_set/
+    # - assets/datasets/
+    # - assets/datasets/billetes/
+    # - assets/datasets/billetes/usa_currency/
+    # - assets/datasets/billetes/usa_currency/1_dollar/
+    # - assets/datasets/billetes/usa_currency/2_dollar/
+    # - assets/datasets/billetes/usa_currency/5_dollar/
+    # - assets/datasets/billetes/usa_currency/10_dollar/
+    # - assets/datasets/billetes/usa_currency/test_set/

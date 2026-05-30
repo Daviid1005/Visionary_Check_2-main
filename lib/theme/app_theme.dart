@@ -26,8 +26,10 @@ class AppTheme {
   // ── Estados ──────────────────────────────────────────────────────
   static const Color success      = Color(0xFF00E5A0); // Verde neón éxito
   static const Color successDark  = Color(0xFF00B87A);
+  static const Color successLight = Color(0x2600E5A0); // Verde neón suave (15% opacidad)
   static const Color error        = Color(0xFFFF4D6A); // Rosa-rojo error
   static const Color errorDark    = Color(0xFFCC2244);
+  static const Color errorLight   = Color(0x26FF4D6A); // Rosa-rojo suave (15% opacidad)
   static const Color warning      = Color(0xFFFFBB00); // Ámbar
   static const Color divider      = Color(0xFF1E2A3A); // Divisor sutil
 

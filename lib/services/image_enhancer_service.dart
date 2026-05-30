@@ -49,10 +49,11 @@ class ImageEnhancerService {
       print('\n🖼️  ImageEnhancer — inicio');
 
       final bytes    = await File(inputPath).readAsBytes();
-      final original = img.decodeImage(bytes);
+      var original = img.decodeImage(bytes);
       if (original == null) {
         return ImageEnhancementResult.passthrough(inputPath, 'decode_failed');
       }
+      original = img.bakeOrientation(original);
 
       print('   Original: ${original.width}×${original.height}');
 
